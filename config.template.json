@@ -1,0 +1,38 @@
+{
+  "_comment": "Virtual Cloud Printer configuration. One entry per printer under 'printers'. The key MUST match the printer name exactly as it appears in the Windows print dialog. Each printer's 'url' is where its jobs are POSTed (multipart/form-data: docname + file).",
+
+  "printers": {
+    "Virtual Cloud Printer": {
+      "url": "https://example.com/print-upload",
+      "docname_field": "docname",
+      "file_field": "file",
+      "extra_fields": {},
+      "headers": {},
+      "verify_tls": true
+    }
+  },
+
+  "default_url": "",
+
+  "docname_field": "docname",
+  "file_field": "file",
+  "registration_field": "registration_number",
+  "extra_fields": {},
+  "headers": {},
+
+  "prompt_registration": true,
+
+  "_pdf_encryption_comment": "Encrypt each PDF with AES-256 (via qpdf, lossless - no quality loss). Passphrase comes from the VCP_PDF_PASSWORD machine env var (preferred) or 'password' below. Open with decode-pdf.bat or any PDF reader + password. If enabled with no passphrase, or qpdf is missing, jobs are preserved in failed\\ rather than sent unencrypted.",
+  "pdf_encryption": {
+    "enabled": false,
+    "password": ""
+  },
+
+  "verify_tls": true,
+  "timeout_seconds": 60,
+  "retry_count": 2,
+  "retry_delay_seconds": 3,
+
+  "ghostscript_path": "",
+  "qpdf_path": ""
+}
