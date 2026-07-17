@@ -66,6 +66,36 @@ $printers | ForEach-Object { [void]$cbo.Items.Add($_) }
 $cbo.SelectedIndex = 0
 $form.Controls.Add($cbo)
 
+# --- batch-level Test (shared dropdown from the hub, cache fallback) ---
+$tests = @()
+$hubFile = Join-Path $IdsDir 'hub.json'
+if (Test-Path $hubFile) {
+    try {
+        $hub = (Get-Content -Raw $hubFile | ConvertFrom-Json).hub_base_url
+        if ($hub) {
+            $resp = Invoke-RestMethod -Uri ($hub.TrimEnd('/') + '/tests') -TimeoutSec 2
+            if ($resp.tests) { $tests = @($resp.tests) }
+        }
+    } catch { }
+}
+if (-not $tests) {
+    $cacheFile = Join-Path $IdsDir 'tests-cache.json'
+    if (Test-Path $cacheFile) {
+        try {
+            $obj = Get-Content -Raw $cacheFile | ConvertFrom-Json
+            if ($obj.tests) { $tests = @($obj.tests) }
+        } catch { }
+    }
+}
+$lblT = New-Object System.Windows.Forms.Label
+$lblT.Text = 'Test:'; $lblT.Location = '345,15'; $lblT.AutoSize = $true
+$form.Controls.Add($lblT)
+$cboTest = New-Object System.Windows.Forms.ComboBox
+$cboTest.Location = '385,12'; $cboTest.Size = New-Object System.Drawing.Size(180, 24)
+$cboTest.DropDownStyle = 'DropDown'   # editable: pick one or type a new name
+$tests | ForEach-Object { [void]$cboTest.Items.Add([string]$_) }
+$form.Controls.Add($cboTest)
+
 $grid = New-Object System.Windows.Forms.DataGridView
 $grid.Location = '12,48'; $grid.Size = New-Object System.Drawing.Size(640, 300)
 $grid.Anchor = 'Top,Bottom,Left,Right'
@@ -115,7 +145,8 @@ $btnClose.Add_Click({ $form.Close() })
 $form.Controls.Add($btnClose)
 
 function Write-Id($value) {
-    $json = (@{ id = $value; once = $true } | ConvertTo-Json -Compress)
+    $test = ('' + $cboTest.Text).Trim()
+    $json = (@{ id = $value; test = $test; once = $true } | ConvertTo-Json -Compress)
     [System.IO.File]::WriteAllText($IdFile, $json, (New-Object System.Text.UTF8Encoding($false)))
 }
 
