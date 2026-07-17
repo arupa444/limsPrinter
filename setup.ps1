@@ -23,6 +23,8 @@ param(
     [string]$Action = 'install',
     [string]$PrinterName = '',
     [string]$Url = '',
+    [string]$DeviceName = '',   # unique name for THIS machine (claimed on the hub)
+    [string]$PdfPassword = '',  # AES-256 passphrase (mandatory at install)
     [switch]$RemoveTools    # uninstall: also remove the shared port monitor
 )
 
@@ -478,7 +480,8 @@ function Get-ActiveMonitor {
 }
 
 function Update-Config {
-    param([string]$Name, [string]$TargetUrl, [string]$GsPath, [string]$QpdfPath)
+    param([string]$Name, [string]$TargetUrl, [string]$GsPath, [string]$QpdfPath,
+          [string]$Device, [string]$HubBase, [string]$PdfPw)
 
     if (Test-Path $ConfigPath) {
         $cfg = Get-Content -Raw -Path $ConfigPath | ConvertFrom-Json
@@ -488,6 +491,12 @@ function Update-Config {
 
     if ($GsPath) { $cfg | Add-Member -NotePropertyName ghostscript_path -NotePropertyValue $GsPath -Force }
     if ($QpdfPath) { $cfg | Add-Member -NotePropertyName qpdf_path -NotePropertyValue $QpdfPath -Force }
+    if ($Device) { $cfg | Add-Member -NotePropertyName device_name -NotePropertyValue $Device -Force }
+    if ($HubBase) { $cfg | Add-Member -NotePropertyName hub_base_url -NotePropertyValue $HubBase -Force }
+    if ($PdfPw) {
+        $enc = [PSCustomObject]@{ enabled = $true; password = $PdfPw }
+        $cfg | Add-Member -NotePropertyName pdf_encryption -NotePropertyValue $enc -Force
+    }
 
     if (-not $cfg.printers) {
         $cfg | Add-Member -NotePropertyName printers -NotePropertyValue (New-Object PSObject) -Force
@@ -567,13 +576,69 @@ function Read-PrinterAndUrl {
         $script:PrinterName = Read-Host 'Printer name (as it will appear in the print dialog)'
     }
     if (-not $Url) {
-        $script:Url = Read-Host 'Target HTTPS URL for this printer'
+        $script:Url = Read-Host 'Hub ingest URL for this printer (printed by hub\run.bat, e.g. http://192.168.1.172:8000/ingest/<token>)'
     }
     if (-not $PrinterName) { throw 'A printer name is required.' }
     if (-not $Url)         { throw 'A URL is required.' }
     if ($Url -notmatch '^(?i)https?://') {
         Write-Warn2 "URL '$Url' does not start with http:// or https:// - continuing anyway."
     }
+}
+
+function Get-HubBase {
+    param([string]$IngestUrl)
+    # scheme://host:port of the hub, derived from the ingest URL.
+    if ($IngestUrl -match '^(?i)(https?://[^/]+)') { return $Matches[1] }
+    return ''
+}
+
+function Read-DeviceAndPassword {
+    # Install-time identity for THIS machine: a unique device name (the folder
+    # every document from here is archived under on the hub) and a MANDATORY
+    # AES-256 PDF passphrase (registered with the hub so it can be looked up on
+    # the Devices page if forgotten).
+    while (-not $script:DeviceName) {
+        $script:DeviceName = (Read-Host 'Device name for THIS machine (unique, e.g. LAB-PC-07)').Trim()
+    }
+    while (-not $script:PdfPassword) {
+        $sec = Read-Host -AsSecureString 'PDF encryption password for this device (mandatory)'
+        $script:PdfPassword = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+        if (-not $script:PdfPassword) { Write-Warn2 'A password is required on every device.' }
+    }
+}
+
+function Register-Device {
+    param([string]$HubBase, [string]$Name, [string]$Password)
+    # Claim the device name on the hub. Duplicate names are rejected there, so
+    # no two of the 60 devices can collide. The hub must be reachable - if it
+    # is not, printing would not work either, so the install aborts.
+    $body = @{ device_name = $Name; password = $Password } | ConvertTo-Json -Compress
+    try {
+        $null = Invoke-RestMethod -Method Post -Uri "$HubBase/devices/claim" `
+            -ContentType 'application/json' -Body $body -TimeoutSec 10
+        Write-Ok "Device name '$Name' registered with the hub."
+    } catch {
+        $resp = $_.Exception.Response
+        if ($resp -and [int]$resp.StatusCode -eq 409) {
+            throw ("Device name '$Name' is already taken by another machine. " +
+                   'Re-run the install and choose a different device name.')
+        }
+        throw ("The central hub at $HubBase is not reachable (" +
+               $_.Exception.Message + '). Start it on the central desktop ' +
+               '(hub\run.bat) and check the firewall, then re-run the install.')
+    }
+}
+
+function Write-HubPointer {
+    param([string]$HubBase)
+    # ids\hub.json is the ONE user-readable place user-session dialogs
+    # (prompt-id / set-id / print-register / test-manager) learn the hub URL
+    # from ($Base\config.json is locked to SYSTEM+Admins).
+    $ptr = @{ hub_base_url = $HubBase } | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText(
+        (Join-Path $IdsDir 'hub.json'), $ptr,
+        (New-Object System.Text.UTF8Encoding($false)))
 }
 
 # --------------------------------------------------------------------------- #
@@ -583,6 +648,14 @@ function Do-Install {
     Assert-Admin
     Write-Host 'Virtual Cloud Printer - installer' -ForegroundColor White
     Read-PrinterAndUrl
+    Read-DeviceAndPassword
+
+    # Claim the device name FIRST: if the hub is down or the name is taken we
+    # abort before touching the machine.
+    Write-Step 'Registering this device with the central hub'
+    $hubBase = Get-HubBase $Url
+    if (-not $hubBase) { throw "Could not derive the hub address from '$Url'." }
+    Register-Device -HubBase $hubBase -Name $DeviceName -Password $PdfPassword
 
     Write-Step 'Preparing folders'
     foreach ($d in @($Base, $SpoolDir, $FailedDir)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
@@ -689,7 +762,15 @@ function Do-Install {
     Set-Port -Monitor $monitor
 
     Write-Step 'Writing configuration'
-    Update-Config -Name $PrinterName -TargetUrl $Url -GsPath $gs -QpdfPath $qpdf
+    Update-Config -Name $PrinterName -TargetUrl $Url -GsPath $gs -QpdfPath $qpdf `
+        -Device $DeviceName -HubBase $hubBase -PdfPw $PdfPassword
+    if (-not $qpdf) {
+        throw ('PDF encryption is mandatory but qpdf could not be installed. ' +
+               'Add vendor\qpdf-*.zip (see vendor\README.txt) and re-run install.')
+    }
+    # User-session dialogs learn the hub URL from ids\hub.json (config.json is
+    # locked to SYSTEM+Admins).
+    Write-HubPointer -HubBase $hubBase
 
     Write-Step 'Creating the printer'
     Add-VirtualPrinter -Name $PrinterName -TargetUrl $Url
@@ -699,6 +780,7 @@ function Do-Install {
     #   Print & Register - pick files and give each its OWN number (batch)
     New-DesktopShortcut 'Set Print ID'     'set-id.bat'         'Set a registration number / UUID for your next single print'
     New-DesktopShortcut 'Print & Register' 'print-register.bat' 'Pick files and give each its own registration number (batch)'
+    New-DesktopShortcut 'Manage Tests'     'test.bat'           'Add/remove entries in the shared Test dropdown (all devices)'
 
     Write-Host "`nDONE." -ForegroundColor Green
     Write-Host "Printer '$PrinterName' is ready and will POST PDFs to:`n    $Url" -ForegroundColor Green
@@ -754,7 +836,7 @@ function Do-Uninstall {
     if (Test-Path $Base) { Remove-Item -Recurse -Force $Base -ErrorAction SilentlyContinue }
 
     Write-Step 'Removing desktop shortcuts + diagnostics'
-    foreach ($n in @('Set Print ID', 'Print & Register')) {
+    foreach ($n in @('Set Print ID', 'Print & Register', 'Manage Tests')) {
         $lnk = Join-Path $env:PUBLIC "Desktop\$n.lnk"
         if (Test-Path $lnk) { Remove-Item $lnk -Force -ErrorAction SilentlyContinue; Write-Info "Removed shortcut '$n'" }
     }
@@ -829,6 +911,12 @@ function Do-FixQueue {
         if (Test-Path $src) { Copy-Item $src (Join-Path $Base $f) -Force }
     }
     Grant-JobDirAccess
+    # Re-write the user-readable hub pointer (dialogs need it for the shared
+    # Test dropdown) in case ids\ was wiped or the file predates this feature.
+    try {
+        $cfgNow = Get-Content -Raw -Path $ConfigPath | ConvertFrom-Json
+        if ($cfgNow.hub_base_url) { Write-HubPointer -HubBase $cfgNow.hub_base_url }
+    } catch { }
     Rpt "`nRefreshed upload.py + prompt-id.ps1 and re-applied job ACLs (spool write + interpreter RX)."
 
     Write-Step 'Clearing the print queue (restarting spooler) + enabling mfilemon debug log'
@@ -947,6 +1035,10 @@ function Do-SetPassword {
         [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
 
     $cfg = Get-Content -Raw -Path $ConfigPath | ConvertFrom-Json
+    $oldPw = ''
+    if ($cfg.pdf_encryption -and $cfg.pdf_encryption.password) {
+        $oldPw = [string]$cfg.pdf_encryption.password
+    }
 
     if ([string]::IsNullOrWhiteSpace($pw)) {
         $enc = [PSCustomObject]@{ enabled = $false; password = '' }
@@ -971,6 +1063,21 @@ function Do-SetPassword {
     [System.IO.File]::WriteAllText(
         $ConfigPath, ($cfg | ConvertTo-Json -Depth 12),
         (New-Object System.Text.UTF8Encoding($false)))
+
+    # Keep the hub's device registry (the "forgot password" page) in sync.
+    if ($pw -and $cfg.device_name -and $cfg.hub_base_url) {
+        try {
+            $body = @{ device_name = $cfg.device_name; old_password = $oldPw;
+                       new_password = $pw } | ConvertTo-Json -Compress
+            $null = Invoke-RestMethod -Method Post -ContentType 'application/json' `
+                -Uri ($cfg.hub_base_url.TrimEnd('/') + '/devices/password') `
+                -Body $body -TimeoutSec 10
+            Write-Ok 'Hub password registry updated.'
+        } catch {
+            Write-Warn2 ('Could not update the hub registry (' + $_.Exception.Message +
+                         '). The local password IS changed; fix the hub entry from its Devices page.')
+        }
+    }
     Write-Host "`nDone. It applies to the NEXT print - no spooler restart needed." -ForegroundColor Green
     Write-Host "Decode received PDFs with decode-pdf.bat (or any reader + the passphrase)." -ForegroundColor Gray
 }
