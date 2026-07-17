@@ -28,6 +28,20 @@ def now_iso():
     return now_dt().strftime(TIME_FMT)
 
 
+def to_iso8601(ts):
+    """Convert a hub timestamp ("YYYY-MM-DD HH:MM:SS", UTC) to strict ISO-8601
+    ("YYYY-MM-DDTHH:MM:SSZ") so the Supabase edge function's `new Date(...)`
+    parses it. A space-separated string with a trailing 'Z' is INVALID in V8/
+    Deno (RangeError), so the hub form must not be sent verbatim. Passes through
+    anything already containing a 'T', and returns "" for empties."""
+    ts = (ts or "").strip()
+    if not ts:
+        return ""
+    if "T" in ts:
+        return ts
+    return ts.replace(" ", "T") + "Z"
+
+
 def build_multipart(fields, file_field, file_name, file_bytes, content_type):
     """Same wire format as upload.py:build_multipart (kept in sync by the
     forwarder tests asserting the field/file layout)."""
@@ -60,7 +74,7 @@ def _send_one(cfg, row):
         "device_name": row["device_name"] or "",
         "printed_by": row["printed_by"] or "",
         "docname": row["docname"] or "",
-        "printed_at": row["printed_at"] or row["received_at"] or "",
+        "printed_at": to_iso8601(row["printed_at"] or row["received_at"]),
     }
     body, ctype = build_multipart(
         fields, "file", os.path.basename(row["stored_path"]), pdf, "application/pdf")

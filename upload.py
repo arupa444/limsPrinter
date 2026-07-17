@@ -322,25 +322,6 @@ def get_job_fields(config, user_name, job_id, doc_name):
     return reg_id, test
 
 
-def refresh_tests_cache(config):
-    """Best-effort: fetch the hub's shared Test list and cache it under ids\\ so
-    the print dialog still has a dropdown when the hub is briefly unreachable.
-    Never raises; runs after the upload so it cannot delay the job."""
-    hub = (config.get("hub_base_url", "") or "").rstrip("/")
-    if not hub:
-        return
-    try:
-        with urllib.request.urlopen(hub + "/tests", timeout=3) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-        obj = json.loads(raw)
-        if isinstance(obj, dict) and isinstance(obj.get("tests"), list):
-            cache = os.path.join(IDS_DIR, "tests-cache.json")
-            with io.open(cache, "w", encoding="utf-8") as fh:
-                json.dump({"tests": obj["tests"]}, fh)
-    except Exception as exc:
-        log("Test-list cache refresh skipped: %s" % exc)
-
-
 def sanitize_filename(name, default="document"):
     """Make a string safe to use as an upload filename and ensure a .pdf suffix."""
     if not name:
@@ -701,9 +682,6 @@ def main():
         if not success:
             # Preserve the PDF so the job is never lost, then clean the spool copies.
             keep_failed(pdf_file, upload_name)
-        else:
-            # Keep the local Test-dropdown cache fresh for the next print dialog.
-            refresh_tests_cache(config)
 
         # Remove the temporary spool files (the PDF is preserved in .\failed\ on
         # failure; only delete the .ps once we have a PDF so a conversion failure

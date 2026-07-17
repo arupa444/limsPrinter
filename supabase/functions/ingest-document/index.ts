@@ -24,6 +24,17 @@ function sanitize(name: string, fallback = "document.pdf"): string {
   return safe || fallback;
 }
 
+// Parse a printed_at value defensively into an ISO string, or null. The hub
+// now forwards strict ISO-8601 ("...THH:MM:SSZ"), but tolerate the legacy
+// space-separated hub form and never throw on a bad value (a RangeError here
+// would 500 every forward and strand the already-uploaded object).
+function parsePrintedAt(raw: string): string | null {
+  if (!raw) return null;
+  const normalized = raw.includes("T") ? raw : raw.replace(" ", "T") + "Z";
+  const d = new Date(normalized);
+  return isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 Deno.serve(async (req: Request): Promise<Response> => {
   if (req.method !== "POST") {
     return new Response("method not allowed", { status: 405 });
@@ -82,6 +93,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const stamp = now.toISOString().replace(/[:.]/g, "-");
   const objectKey = `${sanitize(device_name, "UNKNOWN-DEVICE")}/${yyyymm}/${stamp}_${sanitize(file.name)}`;
 
+  // Parse metadata BEFORE the upload so a bad value can't strand an object.
+  const printedAt = parsePrintedAt(field("printed_at"));
+
   const bytes = new Uint8Array(await file.arrayBuffer());
   const up = await supabase.storage
     .from("lims-docs")
@@ -93,7 +107,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
     });
   }
 
-  const printedAtRaw = field("printed_at");
   const ins = await supabase.from("documents").insert({
     registration_number,
     test,
@@ -101,8 +114,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     printed_by: field("printed_by"),
     docname: field("docname"),
     storage_path: objectKey,
-    // Hub timestamps are "YYYY-MM-DD HH:MM:SS" UTC.
-    printed_at: printedAtRaw ? new Date(printedAtRaw + "Z").toISOString() : null,
+    printed_at: printedAt,
   });
   if (ins.error) {
     // Roll the file back so a DB failure doesn't leave an orphan object;
