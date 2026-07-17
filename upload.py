@@ -74,45 +74,49 @@ def sanitize_userfile(name):
     return re.sub(r"[^A-Za-z0-9._-]", "_", name or "")
 
 
-def read_pending_id(user_name):
-    """Return the registration id / UUID the user set via set-id.bat, or None.
+def read_pending_fields(user_name):
+    """Return (registration_id, test) pre-set by the user via set-id.bat /
+    print-register.bat, or (None, None).
 
-    The value lives in ids\\<user>.id as JSON {"id": ..., "once": bool}. If it was
-    marked 'apply to the next print only', it is consumed (deleted) here.
+    The values live in ids\\<user>.id as JSON {"id": ..., "test": ..., "once": bool}
+    (legacy files without "test" still work). If marked 'apply to the next print
+    only', the file is consumed (deleted) here.
     """
     if not user_name:
-        return None
+        return None, None
     path = os.path.join(IDS_DIR, sanitize_userfile(user_name) + ".id")
     if not os.path.isfile(path):
-        return None
+        return None, None
     try:
         with io.open(path, "r", encoding="utf-8-sig") as fh:
             raw = fh.read().strip()
     except Exception:
-        return None
+        return None, None
     if not raw:
-        return None
-    reg_id, once = raw, False
+        return None, None
+    reg_id, test, once = raw, None, False
     try:
         obj = json.loads(raw)
         if isinstance(obj, dict):
             reg_id = str(obj.get("id", "")).strip()
+            test = str(obj.get("test", "")).strip() or None
             once = bool(obj.get("once", False))
     except Exception:
         pass  # not JSON -> treat the whole file as the id (sticky)
-    if not reg_id:
-        return None
+    if not reg_id and not test:
+        return None, None
     if once:
         try:
             os.remove(path)
         except Exception:
             pass
-    return reg_id
+    return (reg_id or None), test
 
 
-def prompt_registration_in_user_session(out_file, doc_name, timeout_sec=120):
-    """Pop the registration-number dialog on the interactive user's screen and
-    return what they typed (or None).
+def prompt_registration_in_user_session(out_file, doc_name, tests_url="",
+                                         cache_file="", timeout_sec=120):
+    """Pop the Test + registration-number dialog on the interactive user's screen
+    and return {"id": ..., "test": ...} (missing keys = not provided), or None.
 
     upload.py runs as SYSTEM in session 0, so it cannot show UI directly - it must
     launch the prompt INTO the active console session with the user's token
@@ -238,8 +242,10 @@ def prompt_registration_in_user_session(out_file, doc_name, timeout_sec=120):
             script = os.path.join(BASE_DIR, "prompt-id.ps1")
             safe_doc = (doc_name or "").replace('"', "'")
             cmdline = ('"%s" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden '
-                       '-File "%s" -OutFile "%s" -DocName "%s"'
-                       % (ps_exe, script, out_file, safe_doc))
+                       '-File "%s" -OutFile "%s" -DocName "%s" -TestsUrl "%s" '
+                       '-CacheFile "%s"'
+                       % (ps_exe, script, out_file, safe_doc, tests_url or "",
+                          cache_file or ""))
             cmd_buf = ctypes.create_unicode_buffer(cmdline)
 
             si = STARTUPINFO()
@@ -270,7 +276,7 @@ def prompt_registration_in_user_session(out_file, doc_name, timeout_sec=120):
         log("Registration prompt error (ignored): %s" % exc)
         return None
 
-    # Read whatever the dialog wrote (JSON {"id": ...}); consume the file.
+    # Read whatever the dialog wrote (JSON {"id": ..., "test": ...}); consume it.
     try:
         if os.path.isfile(out_file):
             with io.open(out_file, "r", encoding="utf-8-sig") as fh:
@@ -281,26 +287,58 @@ def prompt_registration_in_user_session(out_file, doc_name, timeout_sec=120):
                 pass
             if raw:
                 try:
-                    val = str(json.loads(raw).get("id", "")).strip()
+                    obj = json.loads(raw)
+                    if not isinstance(obj, dict):
+                        obj = {"id": str(obj)}
                 except Exception:
-                    val = raw
-                return val or None
+                    obj = {"id": raw}
+                return obj
     except Exception:
         pass
     return None
 
 
-def get_registration_id(config, user_name, job_id, doc_name):
-    """Resolve the registration number for this job: prompt the user at print time
-    if enabled, else fall back to a value pre-set via set-id/print-register."""
-    reg_id = None
+def get_job_fields(config, user_name, job_id, doc_name):
+    """Resolve (registration_number, test) for this job: prompt the user at print
+    time if enabled, filling any still-missing field from a value pre-set via
+    set-id/print-register. Either element may be None (job then goes 'pending'
+    on the hub - never blocked, never lost)."""
+    reg_id, test = None, None
     if config.get("prompt_registration", True):
         stem = sanitize_userfile(user_name) or "user"
         out_file = os.path.join(IDS_DIR, "%s.%s.prompt" % (stem, job_id or "job"))
-        reg_id = prompt_registration_in_user_session(out_file, doc_name)
-    if not reg_id:
-        reg_id = read_pending_id(user_name)  # sticky/once value from set-id.bat
-    return reg_id
+        hub = (config.get("hub_base_url", "") or "").rstrip("/")
+        answer = prompt_registration_in_user_session(
+            out_file, doc_name,
+            tests_url=(hub + "/tests") if hub else "",
+            cache_file=os.path.join(IDS_DIR, "tests-cache.json"))
+        if answer:
+            reg_id = str(answer.get("id", "")).strip() or None
+            test = str(answer.get("test", "")).strip() or None
+    if not reg_id or not test:
+        pre_id, pre_test = read_pending_fields(user_name)
+        reg_id = reg_id or pre_id
+        test = test or pre_test
+    return reg_id, test
+
+
+def refresh_tests_cache(config):
+    """Best-effort: fetch the hub's shared Test list and cache it under ids\\ so
+    the print dialog still has a dropdown when the hub is briefly unreachable.
+    Never raises; runs after the upload so it cannot delay the job."""
+    hub = (config.get("hub_base_url", "") or "").rstrip("/")
+    if not hub:
+        return
+    try:
+        with urllib.request.urlopen(hub + "/tests", timeout=3) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+        obj = json.loads(raw)
+        if isinstance(obj, dict) and isinstance(obj.get("tests"), list):
+            cache = os.path.join(IDS_DIR, "tests-cache.json")
+            with io.open(cache, "w", encoding="utf-8") as fh:
+                json.dump({"tests": obj["tests"]}, fh)
+    except Exception as exc:
+        log("Test-list cache refresh skipped: %s" % exc)
 
 
 def sanitize_filename(name, default="document"):
@@ -598,11 +636,11 @@ def main():
                     "Printer %r is not configured and no default_url is set." % printer_name
                 )
 
-        # Ask the user for this job's registration number NOW (before the slow
-        # PS->PDF step) so the dialog appears promptly after they print. Falls back
-        # to any value pre-set via set-id/print-register. Best-effort - never blocks
-        # the job beyond its own timeout.
-        reg_id = get_registration_id(config, user_name, job_id, doc_name)
+        # Ask the user for this job's Test + registration number NOW (before the
+        # slow PS->PDF step) so the dialog appears promptly after they print. Falls
+        # back to values pre-set via set-id/print-register. Best-effort - never
+        # blocks the job beyond its own timeout.
+        reg_id, test_name = get_job_fields(config, user_name, job_id, doc_name)
 
         # Convert PS -> PDF (optionally AES-256 encrypted, same pass = no quality
         # loss). Resolve the passphrase before conversion so an encryption-required
@@ -625,14 +663,22 @@ def main():
 
         upload_name = sanitize_filename(doc_name)
 
-        # Attach the registration number resolved above (prompt or pre-set).
+        # Attach the job metadata the hub routes/archives by. Missing Test/Reg#
+        # simply means the hub holds the document as 'pending' - never an error.
+        printer_cfg = dict(printer_cfg)
+        ef = dict(printer_cfg.get("extra_fields") or {})
         if reg_id:
             reg_field = config.get("registration_field", "registration_number")
-            printer_cfg = dict(printer_cfg)
-            ef = dict(printer_cfg.get("extra_fields") or {})
             ef[reg_field] = reg_id
-            printer_cfg["extra_fields"] = ef
             log("Attached %s=%r." % (reg_field, reg_id))
+        if test_name:
+            ef["test"] = test_name
+            log("Attached test=%r." % test_name)
+        ef["device_name"] = config.get("device_name", "")
+        ef["printed_by"] = user_name
+        ef["printer"] = printer_name
+        ef["job_id"] = job_id
+        printer_cfg["extra_fields"] = ef
 
         # Upload, with retries. Clamp so retry_count <= 0 still means one attempt.
         retries = max(0, int(config.get("retry_count", 2)))
@@ -655,6 +701,9 @@ def main():
         if not success:
             # Preserve the PDF so the job is never lost, then clean the spool copies.
             keep_failed(pdf_file, upload_name)
+        else:
+            # Keep the local Test-dropdown cache fresh for the next print dialog.
+            refresh_tests_cache(config)
 
         # Remove the temporary spool files (the PDF is preserved in .\failed\ on
         # failure; only delete the .ps once we have a PDF so a conversion failure

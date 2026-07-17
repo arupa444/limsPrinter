@@ -16,13 +16,38 @@ You can create **as many printers as you like**, each pointing at its **own URL*
 "Backup"      →  https://other.example.com/upload
 ```
 
+## LAN mode — clients without internet (the LIMS setup)
+
+HTTP works on a plain LAN: clients that cannot reach the internet POST to the
+**Central Hub** (`hub/`) running on one desktop that *does* have internet
+(e.g. `192.168.1.172`, the machine hosting the `limsDocs` share):
+
+```
+60 offline clients ─Print▶ Test▾+Reg# dialog ─▶ AES-256 PDF ─POST over LAN─▶ CENTRAL HUB
+   hub archives ▶ limsDocs\<device>\<YYYY-MM>\<reg>_<doc>_<job>.pdf
+   hub forwards ▶ Supabase (cloud LIMS) ─Realtime▶ React UI, within milliseconds
+```
+
+- Start the hub on the central desktop: `hub\run.bat` (see `hub/README.md`).
+  It prints the **ingest URL** you paste into every client install.
+- Each client install claims a **unique device name** and sets a **mandatory
+  PDF password** (both registered on the hub; the hub dashboard's Devices tab
+  is the "forgot password" lookup, gated by the super-admin password).
+- Every print asks for a **Test** (shared dropdown across all devices, with
+  "Other…" adding new entries for everyone) and a **Registration number**.
+  Skipped fields hold the document as **pending** on the hub — completed there,
+  never lost. Manage the dropdown with `test.bat` or the hub's Tests tab.
+- Cloud side: `supabase/README.md` (schema + Edge Function),
+  `lims-ui/README.md` (live React Documents component).
+
 ---
 
 ## Quick start
 
 1. **Double-click `install.bat`** and approve the Administrator prompt (UAC).
-2. When asked, type a **printer name** (e.g. `Invoices`) and the **HTTPS URL** it
-   should send to.
+2. When asked, type a **printer name** (e.g. `Invoices`), the **URL** it should
+   send to (for the LIMS setup: the hub's ingest URL), a **unique device name**
+   for this machine, and the **PDF password** (mandatory).
 3. Wait while it sets everything up (first run downloads a few tools — see below).
 4. Done. Open any app → Print → pick your printer. The job is uploaded as a PDF.
 

@@ -27,3 +27,6 @@ Thumbs.db
 
 # --- Diagnostics dump (contains live config.json / secrets) ---
 vcp-diagnostics.txt
+# --- Hub runtime data (config holds secrets) ---
+hub/data/
+hub/.venv/

@@ -25,77 +25,138 @@ if (-not (Test-Path $IdsDir)) {
 }
 
 # Load any current value.
-$curId = ''; $curOnce = $true
+$curId = ''; $curTest = ''; $curOnce = $true
 if (Test-Path $File) {
     try {
         $obj = Get-Content -Raw $File | ConvertFrom-Json
         $curId = [string]$obj.id
+        $curTest = [string]$obj.test
         if ($null -ne $obj.once) { $curOnce = [bool]$obj.once }
     } catch { $curId = (Get-Content -Raw $File).Trim() }
 }
 
+# Shared Test dropdown: central hub first (ids\hub.json points at it), then the
+# locally cached copy upload.py refreshes after each print.
+$tests = @()
+$hubFile = Join-Path $IdsDir 'hub.json'
+if (Test-Path $hubFile) {
+    try {
+        $hub = (Get-Content -Raw $hubFile | ConvertFrom-Json).hub_base_url
+        if ($hub) {
+            $resp = Invoke-RestMethod -Uri ($hub.TrimEnd('/') + '/tests') -TimeoutSec 2
+            if ($resp.tests) { $tests = @($resp.tests) }
+        }
+    } catch { }
+}
+if (-not $tests) {
+    $cacheFile = Join-Path $IdsDir 'tests-cache.json'
+    if (Test-Path $cacheFile) {
+        try {
+            $obj = Get-Content -Raw $cacheFile | ConvertFrom-Json
+            if ($obj.tests) { $tests = @($obj.tests) }
+        } catch { }
+    }
+}
+$OTHER = 'Other...'
+
 # --- build the form ---
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Set Print ID'
-$form.Size = New-Object System.Drawing.Size(460, 250)
+$form.Size = New-Object System.Drawing.Size(460, 330)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false; $form.MinimizeBox = $false
 
 $lbl = New-Object System.Windows.Forms.Label
-$lbl.Text = "Registration number / UUID to attach to your next print(s):"
+$lbl.Text = "Test + registration number to attach to your next print(s):"
 $lbl.Location = New-Object System.Drawing.Point(15, 15)
 $lbl.Size = New-Object System.Drawing.Size(420, 20)
 $form.Controls.Add($lbl)
 
+$lblTest = New-Object System.Windows.Forms.Label
+$lblTest.Text = 'Test:'
+$lblTest.Location = New-Object System.Drawing.Point(15, 45)
+$lblTest.Size = New-Object System.Drawing.Size(100, 20)
+$form.Controls.Add($lblTest)
+
+$cmb = New-Object System.Windows.Forms.ComboBox
+$cmb.DropDownStyle = 'DropDownList'
+$cmb.Location = New-Object System.Drawing.Point(120, 42)
+$cmb.Size = New-Object System.Drawing.Size(310, 25)
+foreach ($t in $tests) { [void]$cmb.Items.Add([string]$t) }
+[void]$cmb.Items.Add($OTHER)
+if ($curTest -and $cmb.Items.Contains($curTest)) { $cmb.SelectedItem = $curTest }
+$form.Controls.Add($cmb)
+
+$txtOther = New-Object System.Windows.Forms.TextBox
+$txtOther.Location = New-Object System.Drawing.Point(120, 71)
+$txtOther.Size = New-Object System.Drawing.Size(310, 25)
+$txtOther.Visible = $false
+$form.Controls.Add($txtOther)
+$cmb.Add_SelectedIndexChanged({
+    $txtOther.Visible = ($cmb.SelectedItem -eq $OTHER)
+    if ($txtOther.Visible) { $txtOther.Focus() }
+})
+
+$lblReg = New-Object System.Windows.Forms.Label
+$lblReg.Text = 'Reg. number:'
+$lblReg.Location = New-Object System.Drawing.Point(15, 108)
+$lblReg.Size = New-Object System.Drawing.Size(100, 20)
+$form.Controls.Add($lblReg)
+
 $txt = New-Object System.Windows.Forms.TextBox
-$txt.Location = New-Object System.Drawing.Point(15, 40)
-$txt.Size = New-Object System.Drawing.Size(300, 25)
+$txt.Location = New-Object System.Drawing.Point(120, 105)
+$txt.Size = New-Object System.Drawing.Size(195, 25)
 $txt.Text = $curId
 $form.Controls.Add($txt)
 
 $btnGen = New-Object System.Windows.Forms.Button
 $btnGen.Text = 'New UUID'
-$btnGen.Location = New-Object System.Drawing.Point(325, 39)
+$btnGen.Location = New-Object System.Drawing.Point(325, 104)
 $btnGen.Size = New-Object System.Drawing.Size(105, 26)
 $btnGen.Add_Click({ $txt.Text = [guid]::NewGuid().ToString() })
 $form.Controls.Add($btnGen)
 
 $chk = New-Object System.Windows.Forms.CheckBox
 $chk.Text = 'Apply to the next print only (otherwise keep until I change it)'
-$chk.Location = New-Object System.Drawing.Point(15, 78)
+$chk.Location = New-Object System.Drawing.Point(15, 143)
 $chk.Size = New-Object System.Drawing.Size(420, 22)
 $chk.Checked = $curOnce
 $form.Controls.Add($chk)
 
 $status = New-Object System.Windows.Forms.Label
-$status.Location = New-Object System.Drawing.Point(15, 108)
+$status.Location = New-Object System.Drawing.Point(15, 173)
 $status.Size = New-Object System.Drawing.Size(420, 20)
 $status.ForeColor = [System.Drawing.Color]::DimGray
-if ($curId) { $status.Text = "Current: $curId" } else { $status.Text = "No ID currently set." }
+if ($curId -or $curTest) { $status.Text = "Current: $curId  $curTest" } else { $status.Text = "Nothing currently set." }
 $form.Controls.Add($status)
 
 $btnSave = New-Object System.Windows.Forms.Button
 $btnSave.Text = 'Save'
-$btnSave.Location = New-Object System.Drawing.Point(120, 150)
+$btnSave.Location = New-Object System.Drawing.Point(120, 225)
 $btnSave.Size = New-Object System.Drawing.Size(90, 30)
 $btnSave.Add_Click({
     $val = $txt.Text.Trim()
-    if (-not $val) {
-        [System.Windows.Forms.MessageBox]::Show("Enter an ID or click Clear.", "Set Print ID", 'OK', 'Information') | Out-Null
+    $test = ''
+    if ($cmb.SelectedItem) {
+        if ($cmb.SelectedItem -eq $OTHER) { $test = $txtOther.Text.Trim() }
+        else { $test = [string]$cmb.SelectedItem }
+    }
+    if (-not $val -and -not $test) {
+        [System.Windows.Forms.MessageBox]::Show("Enter an ID and/or pick a Test, or click Clear.", "Set Print ID", 'OK', 'Information') | Out-Null
         return
     }
-    $json = (@{ id = $val; once = [bool]$chk.Checked } | ConvertTo-Json -Compress)
+    $json = (@{ id = $val; test = $test; once = [bool]$chk.Checked } | ConvertTo-Json -Compress)
     [System.IO.File]::WriteAllText($File, $json, (New-Object System.Text.UTF8Encoding($false)))
     $mode = if ($chk.Checked) { "next print only" } else { "until you change it" }
-    [System.Windows.Forms.MessageBox]::Show("Saved: $val`n($mode)`n`nNow print your document.", "Set Print ID", 'OK', 'Information') | Out-Null
+    [System.Windows.Forms.MessageBox]::Show("Saved: $val  $test`n($mode)`n`nNow print your document.", "Set Print ID", 'OK', 'Information') | Out-Null
     $form.Close()
 })
 $form.Controls.Add($btnSave)
 
 $btnClear = New-Object System.Windows.Forms.Button
 $btnClear.Text = 'Clear'
-$btnClear.Location = New-Object System.Drawing.Point(220, 150)
+$btnClear.Location = New-Object System.Drawing.Point(220, 225)
 $btnClear.Size = New-Object System.Drawing.Size(90, 30)
 $btnClear.Add_Click({
     if (Test-Path $File) { Remove-Item $File -Force -ErrorAction SilentlyContinue }
@@ -106,7 +167,7 @@ $form.Controls.Add($btnClear)
 
 $btnCancel = New-Object System.Windows.Forms.Button
 $btnCancel.Text = 'Cancel'
-$btnCancel.Location = New-Object System.Drawing.Point(320, 150)
+$btnCancel.Location = New-Object System.Drawing.Point(320, 225)
 $btnCancel.Size = New-Object System.Drawing.Size(90, 30)
 $btnCancel.Add_Click({ $form.Close() })
 $form.Controls.Add($btnCancel)

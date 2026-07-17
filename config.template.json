@@ -14,6 +14,10 @@
 
   "default_url": "",
 
+  "_device_comment": "device_name identifies THIS machine to the central hub (unique across all devices; claimed at install). hub_base_url is the hub root, e.g. http://192.168.1.172:8000 - used for the shared Test dropdown.",
+  "device_name": "",
+  "hub_base_url": "",
+
   "docname_field": "docname",
   "file_field": "file",
   "registration_field": "registration_number",
