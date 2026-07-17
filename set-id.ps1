@@ -40,7 +40,6 @@ if (Test-Path $File) {
 # cache on a successful fetch (upload.py runs as SYSTEM and must NOT write ids\).
 $tests = @()
 $cacheFile = Join-Path $IdsDir 'tests-cache.json'
-$fetched = $false
 $hubFile = Join-Path $IdsDir 'hub.json'
 if (Test-Path $hubFile) {
     try {
@@ -48,16 +47,18 @@ if (Test-Path $hubFile) {
         if ($hub) {
             $resp = Invoke-RestMethod -Uri ($hub.TrimEnd('/') + '/tests') -TimeoutSec 2
             if ($resp.tests) { $tests = @($resp.tests) }
-            $fetched = $true
         }
     } catch { }
 }
-if ($fetched) {
+# Cache ONLY a non-empty result (a transient empty/200 must not wipe a good
+# cache), and fall back to the cache whenever the live fetch yielded nothing.
+if ($tests.Count -gt 0) {
     try {
         $json = (@{ tests = $tests } | ConvertTo-Json -Compress)
         [System.IO.File]::WriteAllText($cacheFile, $json, (New-Object System.Text.UTF8Encoding($false)))
     } catch { }
-} elseif (Test-Path $cacheFile) {
+}
+if ($tests.Count -eq 0 -and (Test-Path $cacheFile)) {
     try {
         $obj = Get-Content -Raw $cacheFile | ConvertFrom-Json
         if ($obj.tests) { $tests = @($obj.tests) }
