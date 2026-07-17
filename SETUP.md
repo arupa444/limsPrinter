@@ -39,8 +39,18 @@ cd virtualPrinterMegsan
 
 ## 2. Start the receiver
 
-You need a URL for the printer to POST to. For local testing, use the bundled
-**simulator**; for production, use your real HTTPS endpoint and skip to step 3.
+You need a URL for the printer to POST to.
+
+> **LIMS / LAN deployment (recommended for the 60-client lab):** run the
+> **Central Hub** on the central desktop instead — `hub\run.bat`. Its first run
+> asks for the super-admin password and the `limsDocs` path, then prints the
+> ingest URL to paste into every client install. Open TCP 8000 in the firewall
+> and (optionally) register it at boot with `hub\install-service.bat`. Wire the
+> cloud side per `supabase/README.md` + `lims-ui/README.md`. Everything below
+> about the simulator still works for quick local testing.
+
+For local testing, use the bundled **simulator**; for production, use the hub
+(above) or your real HTTPS endpoint and skip to step 3.
 
 ```bat
 cd simulator
@@ -68,10 +78,16 @@ Uvicorn running on http://127.0.0.1:8000
 Back in the repo root, **double-click `install.bat`** and approve the UAC prompt
 (or run `powershell -ExecutionPolicy Bypass -File setup.ps1 -Action install`).
 
-It prompts for two things:
+It prompts for four things:
 - **Printer name** — how it appears in the Windows print dialog (e.g. `limsPrinter`).
-- **Target URL** — paste the **full ingest URL from step 2** (with its token), or
-  your real HTTPS endpoint.
+- **Target URL** — paste the **full ingest URL from step 2** (with its token).
+- **Device name** — a unique name for THIS machine (e.g. `LAB-PC-07`). The hub
+  rejects duplicates, and every document from here is archived under
+  `limsDocs\<device name>\`. The hub must be reachable or the install aborts.
+- **PDF password** — mandatory; every PDF from this device is AES-256-encrypted
+  with it. It is registered on the hub, so if it is ever forgotten: hub
+  dashboard → **Devices** (super-admin password) shows it. Change it later with
+  `set-password.bat` (which also updates the hub).
 
 Then it does everything automatically:
 - creates `%ProgramData%\VirtualCloudPrinter\` and **hardens its ACL** (SYSTEM +
@@ -89,21 +105,26 @@ It finishes with `DONE.` and the target URL.
 
 ---
 
-## 4. Registration numbers (one per PDF)
+## 4. Test + registration number (one pair per PDF)
 
-The number is supplied by the printing user and sent to your endpoint as the
-`registration_number` form field. There are three ways — pick what fits:
+Each print carries a **Test** (chosen from a dropdown **shared by all devices**;
+picking "Other…" and typing a new name adds it to everyone's dropdown) and a
+**registration number** (`registration_number` form field). Three ways:
 
-- **Automatic prompt (default).** Every time you print, a **"Registration number"**
-  dialog pops up — type a value (or **New UUID**) → **Attach & print**. Click
-  **Skip** to send without one. Toggle off with `"prompt_registration": false` in
-  `config.json`.
+- **Automatic prompt (default).** Every time you print, a dialog pops up — pick
+  the **Test**, type the number (or **New UUID**) → **Attach & print**. Click
+  **Skip** and the document still goes out but waits as **pending** on the hub
+  until someone completes it there. Toggle off with
+  `"prompt_registration": false` in `config.json`.
 - **Set Print ID (single, before printing).** Double-click **Set Print ID** (desktop)
-  or `set-id.bat`, enter a number, **Save**, then print. Used as the fallback when
-  the prompt is skipped/disabled.
+  or `set-id.bat`, pick the Test + enter a number, **Save**, then print. Used as
+  the fallback when the prompt is skipped/disabled.
 - **Print & Register (batch).** Double-click **Print & Register** or
-  `print-register.bat`, pick multiple files, give each its own number (or
-  prefix + auto-increment), **Print all** — each PDF gets its own number.
+  `print-register.bat`, pick multiple files, one Test for the batch, give each
+  file its own number (or prefix + auto-increment), **Print all**.
+
+Manage the shared dropdown with **Manage Tests** (desktop) / `test.bat` — adding
+is open to everyone; removing asks for the super-admin password.
 
 ---
 
@@ -247,3 +268,31 @@ retention, privacy) and:
 - put any auth token in the printer's `headers` (the config file is readable only
   by SYSTEM/Administrators);
 - the receiver simulator, if used at all, belongs behind a TLS reverse proxy.
+
+For the **LAN hub** deployment the PDFs are AES-256-encrypted on the client
+before they ever leave it, so they are encrypted on the LAN, in `limsDocs` and
+in Supabase Storage; the hub's plain-HTTP LAN listener can later be fronted by
+a TLS proxy without touching the clients' logic (only their URLs).
+
+---
+
+## 11. Rolling out to all 60 devices (checklist)
+
+Verify on **one** client first, then repeat step 3 on the rest.
+
+1. Hub is running on the central desktop (`hub\run.bat`), firewall port open,
+   ingest URL in hand; Supabase deployed and wired (`supabase/README.md`).
+2. On the pilot client: `install.bat` → printer name, ingest URL, unique
+   **device name**, **PDF password**. Install must end with `DONE.`
+3. Print any document → the **Test + Registration number** dialog appears →
+   fill both → **Attach & print**.
+4. Check, in order: the file appears in
+   `limsDocs\<device>\<YYYY-MM>\<reg>_<doc>_<job>.pdf`; the hub dashboard
+   (Documents tab) shows the row flip `queued → sent`; the LIMS UI shows it
+   (milliseconds later); the PDF opens with that device's password.
+5. Print again and press **Skip** → the document shows on the hub's
+   **Pending** tab → complete it there → it forwards.
+6. `test.bat`: add a test name → it appears in the print dialog of ANOTHER
+   device (shared list).
+7. Only then: repeat step 3 on the remaining devices (each with its own
+   device name + password).

@@ -39,6 +39,46 @@ Both helpers run as the **normal user** (no elevation) and write the same file:
 - **`set-id.bat` → `set-id.ps1`** — single print: set a number (with `once:true`), print one document, the number is consumed. Used as the fallback when the prompt is skipped/disabled.
 - **`print-register.bat` → `print-register.ps1`** — batch: pick files, give each its own number (or auto-increment), and it prints them **sequentially**, writing each `{id, once:true}` and **polling until the id file disappears** (i.e. `read_pending_id` consumed it) before printing the next. This per-user serialization + once-consume is what guarantees a distinct number per PDF under batch/concurrent use. Because the number cannot be prompted at print time (the uploader runs as **SYSTEM in session 0** and can't show UI, and Windows won't let you set a per-job title generically), this pre-write-then-print model is the reliable path. Both helpers get a public-desktop shortcut via `New-DesktopShortcut` in `Do-Install`.
 
+## The Central Hub (`hub/`) — LAN receiver → limsDocs archive → Supabase
+
+Production topology: the ~60 client machines have **no internet** (LAN only); one
+central desktop (hosts the `limsDocs` SMB share, e.g. `192.168.1.172`) has both.
+Clients POST over LAN to the hub (`hub/app.py`, FastAPI, same async patterns as
+the simulator: streamed writes, WAL, threadpool 128); the hub archives to
+`limsDocs\<device_name>\<YYYY-MM>\<reg>_<docname>_<jobid>.pdf` and a background
+forwarder (`hub/forwarder.py`) drains an SQLite outbox to a **Supabase Edge
+Function** (`supabase/functions/ingest-document`) with exponential backoff,
+forever — the limsDocs copy is never deleted. Supabase Realtime pushes inserts
+to the React `lims-ui/Documents.tsx` in ms.
+
+Contracts to keep in sync:
+- **Ingest fields** (upload.py `extra_fields` → hub `POST /ingest/<token>`):
+  `registration_number`, `test`, `device_name`, `printed_by`, `printer`,
+  `job_id` (+ `docname`, file part `file`). Missing reg/test ⇒ hub stores under
+  `<device>\_pending\` with status `pending` (completed on the admin page,
+  which renames + queues it) — **a print is never blocked or lost**.
+- **Prompt answer file** (prompt-id.ps1 → upload.py): JSON `{"id","test"}`;
+  **pending id file** (set-id/print-register → upload.py): `{"id","test","once"}`
+  (legacy `{"id","once"}`/plain string still parse).
+- **`ids\hub.json`** (`{"hub_base_url"}`, written by setup.ps1/fixqueue) is how
+  user-session dialogs find the hub (config.json is SYSTEM+Admins-only);
+  **`ids\tests-cache.json`** (written by upload.py after each success) is the
+  dialog's offline fallback for the shared Test dropdown (`GET /tests`).
+- **Device registry**: install claims `POST /devices/claim {device_name,password}`
+  (409 = name taken; unreachable hub aborts the install BEFORE any changes);
+  same-password re-claim is idempotent (reinstalls). `set-password.bat` also
+  syncs `POST /devices/password`. The hub dashboard (super-admin password, in
+  `hub\data\hub-config.json`, never committed) shows device passwords —
+  that's the forgot-password path. PDF password is **mandatory at install**.
+- Hub admin API is gated by the `X-Admin-Password` header; ingest by the token
+  in the URL (`hub-config.json` `ingest_token`, generated on first run).
+
+Dev loop: `uv venv .venv && source .venv/bin/activate && uv pip install -r
+hub/requirements.txt -r hub/requirements-dev.txt`, then `pytest tests/ -q`
+(38 tests incl. a 60-way concurrent ingest and a full pipeline e2e driving
+upload.py's real multipart through hub + forwarder to a stubbed Supabase).
+The hub is NOT under the stdlib-only rule (it never runs on the clients).
+
 ## Routing: config.json
 
 Everything runs from `%ProgramData%\VirtualCloudPrinter\` (chosen so the SYSTEM-context spooler can read it). `config.json` maps **printer name → URL**; `upload.py` looks up `config["printers"][<%r>]` and falls back to `default_url`. One shared port serves every printer — adding a printer only adds a driver+printer+config entry, never a new port. `config.template.json` is the seed; `setup.ps1` (`Update-Config`) copies it on first install and edits it thereafter via `ConvertFrom-Json`/`ConvertTo-Json`.
