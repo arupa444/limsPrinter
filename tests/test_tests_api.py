@@ -15,13 +15,24 @@ def test_post_rejects_empty_and_too_long(client):
 
 def test_delete_requires_admin(client):
     client.post("/tests", json={"name": "CBC"})
-    assert client.delete("/tests/CBC").status_code == 401
+    assert client.delete("/tests", params={"name": "CBC"}).status_code == 401
     assert client.delete(
-        "/tests/CBC", headers={"X-Admin-Password": "wrong"}
+        "/tests", params={"name": "CBC"}, headers={"X-Admin-Password": "wrong"}
     ).status_code == 401
     assert client.delete(
-        "/tests/CBC", headers={"X-Admin-Password": "admin-pw"}
+        "/tests", params={"name": "CBC"}, headers={"X-Admin-Password": "admin-pw"}
     ).status_code == 200
+    assert client.get("/tests").json()["tests"] == []
+
+
+def test_delete_name_with_slash(client):
+    # A name containing '/' is legal (auto-added verbatim from the "Other..."
+    # box via ingest); it must be removable, not stuck forever behind a 404.
+    client.post("/tests", json={"name": "Lipid/HDL Panel"})
+    assert client.get("/tests").json()["tests"] == ["Lipid/HDL Panel"]
+    r = client.delete("/tests", params={"name": "Lipid/HDL Panel"},
+                      headers={"X-Admin-Password": "admin-pw"})
+    assert r.status_code == 200
     assert client.get("/tests").json()["tests"] == []
 
 

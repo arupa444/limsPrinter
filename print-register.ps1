@@ -67,7 +67,11 @@ $cbo.SelectedIndex = 0
 $form.Controls.Add($cbo)
 
 # --- batch-level Test (shared dropdown from the hub, cache fallback) ---
+# Runs in the USER session, so it also refreshes the local cache on a successful
+# fetch (upload.py runs as SYSTEM and must NOT write into ids\).
 $tests = @()
+$cacheFile = Join-Path $IdsDir 'tests-cache.json'
+$fetched = $false
 $hubFile = Join-Path $IdsDir 'hub.json'
 if (Test-Path $hubFile) {
     try {
@@ -75,17 +79,20 @@ if (Test-Path $hubFile) {
         if ($hub) {
             $resp = Invoke-RestMethod -Uri ($hub.TrimEnd('/') + '/tests') -TimeoutSec 2
             if ($resp.tests) { $tests = @($resp.tests) }
+            $fetched = $true
         }
     } catch { }
 }
-if (-not $tests) {
-    $cacheFile = Join-Path $IdsDir 'tests-cache.json'
-    if (Test-Path $cacheFile) {
-        try {
-            $obj = Get-Content -Raw $cacheFile | ConvertFrom-Json
-            if ($obj.tests) { $tests = @($obj.tests) }
-        } catch { }
-    }
+if ($fetched) {
+    try {
+        $json = (@{ tests = $tests } | ConvertTo-Json -Compress)
+        [System.IO.File]::WriteAllText($cacheFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+} elseif (Test-Path $cacheFile) {
+    try {
+        $obj = Get-Content -Raw $cacheFile | ConvertFrom-Json
+        if ($obj.tests) { $tests = @($obj.tests) }
+    } catch { }
 }
 $lblT = New-Object System.Windows.Forms.Label
 $lblT.Text = 'Test:'; $lblT.Location = '345,15'; $lblT.AutoSize = $true

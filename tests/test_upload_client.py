@@ -8,7 +8,6 @@ at the hub TestClient's ASGI transport via a local socket server stand-in.
 import json
 import os
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import upload
 from hub import db, hubconfig
@@ -84,32 +83,15 @@ def test_post_pdf_sends_all_hub_fields(tmp_path):
     assert os.path.basename(row["stored_path"]) == "REG77_My Report_7.pdf"
 
 
-def test_refresh_tests_cache(tmp_path, monkeypatch):
-    class Stub(BaseHTTPRequestHandler):
-        def do_GET(self):
-            body = json.dumps({"tests": ["CBC", "Lipid"]}).encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *a):
-            pass
-
-    srv = HTTPServer(("127.0.0.1", 0), Stub)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+def test_upload_does_not_write_into_ids(tmp_path, monkeypatch):
+    """upload.py runs as SYSTEM; it must only READ ids\\ (documented invariant),
+    never write there - the shared-test cache is now persisted by the
+    user-session dialogs instead. Guards against re-introducing a SYSTEM write
+    into the user-writable ids\\ folder (symlink/overwrite escalation)."""
     monkeypatch.setattr(upload, "IDS_DIR", str(tmp_path))
-    try:
-        upload.refresh_tests_cache(
-            {"hub_base_url": "http://127.0.0.1:%d" % srv.server_port})
-    finally:
-        srv.shutdown()
-    cache = json.loads((tmp_path / "tests-cache.json").read_text())
-    assert cache == {"tests": ["CBC", "Lipid"]}
-
-
-def test_refresh_tests_cache_unreachable_is_silent(tmp_path, monkeypatch):
-    monkeypatch.setattr(upload, "IDS_DIR", str(tmp_path))
-    upload.refresh_tests_cache({"hub_base_url": "http://127.0.0.1:1"})
-    assert not (tmp_path / "tests-cache.json").exists()
-    upload.refresh_tests_cache({})  # no hub configured -> no-op
+    assert not hasattr(upload, "refresh_tests_cache")
+    # get_job_fields with no prompt + no pending file must not create anything.
+    reg, test = upload.get_job_fields({"prompt_registration": False},
+                                      "alice", "1", "doc")
+    assert (reg, test) == (None, None)
+    assert list(tmp_path.iterdir()) == []

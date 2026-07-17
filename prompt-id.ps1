@@ -28,11 +28,22 @@ try {
     Add-Type -AssemblyName System.Drawing
 
     # ---- load the shared Test list: hub first (fast timeout), then cache ----
+    # This dialog runs in the USER session, so it is what refreshes the local
+    # cache on a successful fetch (upload.py runs as SYSTEM and must NOT write
+    # into the user-writable ids\ folder).
     $tests = @()
+    $fetched = $false
     if ($TestsUrl) {
         try {
             $resp = Invoke-RestMethod -Uri $TestsUrl -TimeoutSec 2
             if ($resp.tests) { $tests = @($resp.tests) }
+            $fetched = $true
+        } catch { }
+    }
+    if ($fetched -and $CacheFile) {
+        try {
+            $json = (@{ tests = $tests } | ConvertTo-Json -Compress)
+            [System.IO.File]::WriteAllText($CacheFile, $json, (New-Object System.Text.UTF8Encoding($false)))
         } catch { }
     }
     if (-not $tests -and $CacheFile -and (Test-Path $CacheFile)) {

@@ -106,8 +106,10 @@ $btnDel.Add_Click({
     $pwForm.AcceptButton = $pwOk
     if ($pwForm.ShowDialog() -ne 'OK') { return }
     try {
+        # name goes in the query string (not a path segment) so names with '/'
+        # can be deleted - matches the hub's DELETE /tests?name= route.
         $enc = [uri]::EscapeDataString([string]$sel)
-        $null = Invoke-RestMethod -Method Delete -Uri "$hub/tests/$enc" `
+        $null = Invoke-RestMethod -Method Delete -Uri "$hub/tests?name=$enc" `
             -Headers @{ 'X-Admin-Password' = $pwBox.Text } -TimeoutSec 5
         Refresh-List
     } catch { Show-Msg 'Remove failed (wrong super-admin password?)' 'Warning' }

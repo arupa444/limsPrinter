@@ -61,9 +61,15 @@ Contracts to keep in sync:
   **pending id file** (set-id/print-register → upload.py): `{"id","test","once"}`
   (legacy `{"id","once"}`/plain string still parse).
 - **`ids\hub.json`** (`{"hub_base_url"}`, written by setup.ps1/fixqueue) is how
-  user-session dialogs find the hub (config.json is SYSTEM+Admins-only);
-  **`ids\tests-cache.json`** (written by upload.py after each success) is the
-  dialog's offline fallback for the shared Test dropdown (`GET /tests`).
+  user-session dialogs find the hub (config.json is SYSTEM+Admins-only). It is a
+  **trusted pointer** (test-manager POSTs the super-admin password to the URL it
+  names), so `Write-HubPointer` breaks inheritance and makes it **read-only to
+  users** (SYSTEM+Admins full) even though the `ids\` folder is user-writable.
+  **`ids\tests-cache.json`** is the dialog's offline fallback for the shared Test
+  dropdown (`GET /tests`); it is written by the **user-session dialogs**
+  (prompt-id/set-id/print-register) on a successful fetch — **never** by
+  `upload.py`, which runs as SYSTEM and must only READ `ids\` (writing there
+  would reopen the sibling-file/symlink escalation the ACL hardening prevents).
 - **Device registry**: install claims `POST /devices/claim {device_name,password}`
   (409 = name taken; unreachable hub aborts the install BEFORE any changes);
   same-password re-claim is idempotent (reinstalls). `set-password.bat` also

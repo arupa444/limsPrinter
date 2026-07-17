@@ -55,6 +55,14 @@ def test_forward_success_marks_sent(client, cfg):
         assert b'name="test"' in rec["body"]
         assert b'name="device_name"' in rec["body"]
         assert b'filename="REG9_report_42.pdf"' in rec["body"]
+        # printed_at must be ISO-8601 (what the Supabase edge function's
+        # `new Date(...)` can parse) - NOT the hub's space-separated "%Y-%m-%d
+        # %H:%M:%S" form, which is invalid once a 'Z' is appended.
+        import re as _re
+        m = _re.search(rb'name="printed_at"\r\n\r\n([^\r]*)\r\n', rec["body"])
+        assert m, "printed_at field missing from forwarded body"
+        sent = m.group(1).decode()
+        assert _re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$", sent), sent
     finally:
         srv.shutdown()
 

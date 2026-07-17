@@ -36,8 +36,11 @@ if (Test-Path $File) {
 }
 
 # Shared Test dropdown: central hub first (ids\hub.json points at it), then the
-# locally cached copy upload.py refreshes after each print.
+# locally cached copy. This runs in the USER session, so it also refreshes the
+# cache on a successful fetch (upload.py runs as SYSTEM and must NOT write ids\).
 $tests = @()
+$cacheFile = Join-Path $IdsDir 'tests-cache.json'
+$fetched = $false
 $hubFile = Join-Path $IdsDir 'hub.json'
 if (Test-Path $hubFile) {
     try {
@@ -45,17 +48,20 @@ if (Test-Path $hubFile) {
         if ($hub) {
             $resp = Invoke-RestMethod -Uri ($hub.TrimEnd('/') + '/tests') -TimeoutSec 2
             if ($resp.tests) { $tests = @($resp.tests) }
+            $fetched = $true
         }
     } catch { }
 }
-if (-not $tests) {
-    $cacheFile = Join-Path $IdsDir 'tests-cache.json'
-    if (Test-Path $cacheFile) {
-        try {
-            $obj = Get-Content -Raw $cacheFile | ConvertFrom-Json
-            if ($obj.tests) { $tests = @($obj.tests) }
-        } catch { }
-    }
+if ($fetched) {
+    try {
+        $json = (@{ tests = $tests } | ConvertTo-Json -Compress)
+        [System.IO.File]::WriteAllText($cacheFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+} elseif (Test-Path $cacheFile) {
+    try {
+        $obj = Get-Content -Raw $cacheFile | ConvertFrom-Json
+        if ($obj.tests) { $tests = @($obj.tests) }
+    } catch { }
 }
 $OTHER = 'Other...'
 

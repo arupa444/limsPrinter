@@ -13,12 +13,35 @@ from tests.test_ingest import _rows
 ADMIN = {"X-Admin-Password": "admin-pw"}
 
 
+def _js_parsable_printed_at(body):
+    """Mimic the Supabase edge function: printed_at must be a value that JS
+    `new Date(...)` accepts. The function appends nothing now (hub sends ISO),
+    but the hub's legacy space form + "Z" is a RangeError in V8 - so reject the
+    space form here to catch a #1-style regression without needing Deno."""
+    import re
+    m = re.search(rb'name="printed_at"\r\n\r\n([^\r]*)\r\n', body)
+    if not m:
+        return True  # absent is fine (stored as null)
+    val = m.group(1).decode()
+    if not val:
+        return True
+    # Strict ISO-8601 with T + trailing Z is what the edge function parses.
+    return bool(re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$", val))
+
+
 class _Supa(BaseHTTPRequestHandler):
     received = []
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         _Supa.received.append(body)
+        # Reject a printed_at the real edge function's new Date() would choke on,
+        # so the full-pipeline test fails if the hub ever reverts to the space form.
+        if not _js_parsable_printed_at(body):
+            self.send_response(400)
+            self.end_headers()
+            self.wfile.write(b'{"error":"bad printed_at"}')
+            return
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b'{"ok":true}')

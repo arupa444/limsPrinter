@@ -174,9 +174,12 @@ def create_app(cfg):
             (name, now_iso())))
         return {"ok": True}
 
-    @app.delete("/tests/{name}")
+    @app.delete("/tests")
     async def delete_test(name: str,
                           x_admin_password: str = Header(default="")):
+        # Name comes via the query string (?name=...), NOT a path segment, so
+        # test names containing '/' (legal - auto-added from the "Other..." box)
+        # are removable instead of 404-ing on the decoded path.
         require_admin(x_admin_password)
         await db.run_db(dbp, lambda c: c.execute(
             "DELETE FROM tests WHERE name = ? COLLATE NOCASE", (name,)))
@@ -339,18 +342,18 @@ DASHBOARD = """<!doctype html>
 <header>
   <h1>Central Hub</h1>
   <nav>
-    <button id="b-docs" class="active" onclick="show('docs')">Documents</button>
-    <button id="b-pending" onclick="show('pending')">Pending</button>
-    <button id="b-devices" onclick="show('devices')">Devices</button>
-    <button id="b-tests" onclick="show('tests')">Tests</button>
+    <button id="b-docs" class="active" data-view="docs">Documents</button>
+    <button id="b-pending" data-view="pending">Pending</button>
+    <button id="b-devices" data-view="devices">Devices</button>
+    <button id="b-tests" data-view="tests">Tests</button>
   </nav>
   <div style="flex:1"></div>
   <input id="admin" type="password" placeholder="super-admin password" size="24">
-  <button class="pri" onclick="saveTok()">Unlock</button>
+  <button class="pri" id="unlock">Unlock</button>
 </header>
 <main>
   <div class="card" id="v-docs">
-    <b>All documents</b> <button class="pri" style="float:right" onclick="refresh()">Refresh</button>
+    <b>All documents</b> <button class="pri" id="refresh-docs" style="float:right">Refresh</button>
     <table id="t-docs"><thead><tr><th>ID</th><th>Device</th><th>Reg #</th><th>Test</th><th>Document</th><th>By</th><th>Status</th><th>Received</th><th></th></tr></thead><tbody></tbody></table>
   </div>
   <div class="card" id="v-pending" style="display:none">
@@ -364,58 +367,95 @@ DASHBOARD = """<!doctype html>
   <div class="card" id="v-tests" style="display:none">
     <b>Shared Test dropdown</b>
     <div style="margin:10px 0"><input id="newtest" placeholder="new test name">
-    <button class="pri" onclick="addTest()">Add</button></div>
+    <button class="pri" id="addtest">Add</button></div>
     <table id="t-tests"><thead><tr><th>Name</th><th></th></tr></thead><tbody></tbody></table>
   </div>
 </main>
 <script>
+ // All rows are built with createElement + textContent and handlers attached as
+ // closures - NO innerHTML on data and NO inline onclick - so attacker-supplied
+ // strings (e.g. a Test name added via the unauthenticated POST /tests) can
+ // never execute as markup or script in this admin console.
  const tok=()=>sessionStorage.getItem('hub_admin')||'';
- function saveTok(){sessionStorage.setItem('hub_admin',document.getElementById('admin').value);refresh();}
  function hdr(){return {'X-Admin-Password':tok(),'Content-Type':'application/json'};}
  let view='docs';
+ // el(tag, props, children) - textContent/attrs only; children are nodes/strings.
+ function el(tag, props, children){
+   const n=document.createElement(tag);
+   if(props) for(const k in props){
+     if(k==='class') n.className=props[k];
+     else if(k==='text') n.textContent=props[k];
+     else n.setAttribute(k, props[k]);
+   }
+   for(const c of (children||[])) n.appendChild(typeof c==='string'?document.createTextNode(c):c);
+   return n;
+ }
+ function td(text, className){ return el('td', className?{class:className, text:text}:{text:text}); }
+ function msgRow(cols, text){ const tr=el('tr'); const c=td(text,'muted'); c.colSpan=cols; tr.appendChild(c); return tr; }
  function show(v){view=v;for(const x of ['docs','pending','devices','tests']){
    document.getElementById('v-'+x).style.display=x===v?'block':'none';
    document.getElementById('b-'+x).className=x===v?'active':'';}refresh();}
- function esc(s){return (s??'').toString().replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
  async function refresh(){
    if(view==='docs'||view==='pending'){
      const q=view==='pending'?'?status=pending':'';
      const r=await fetch('/api/documents'+q,{headers:hdr()});
-     const tb=document.querySelector(view==='docs'?'#t-docs tbody':'#t-pending tbody');tb.innerHTML='';
-     if(!r.ok){tb.innerHTML='<tr><td colspan=9 class="muted">Enter the super-admin password above.</td></tr>';return;}
+     const tb=document.querySelector(view==='docs'?'#t-docs tbody':'#t-pending tbody');tb.replaceChildren();
+     if(!r.ok){tb.appendChild(msgRow(9,'Enter the super-admin password above.'));return;}
      for(const d of await r.json()){
-       const tr=document.createElement('tr');
+       const tr=el('tr');
        if(view==='docs'){
-         tr.innerHTML='<td>'+d.id+'</td><td>'+esc(d.device_name)+'</td><td><code>'+esc(d.registration_number||'-')+'</code></td><td>'+esc(d.test||'-')+
-           '</td><td>'+esc(d.docname)+'</td><td class="muted">'+esc(d.printed_by)+'</td><td><span class="pill '+d.status+'">'+d.status+'</span>'+
-           (d.last_error?' <span class="muted" title="'+esc(d.last_error)+'">!</span>':'')+'</td><td class="muted">'+d.received_at+'</td>'+
-           '<td><a href="#" onclick="dl('+d.id+');return false">pdf</a></td>';
+         tr.appendChild(td(''+d.id));
+         tr.appendChild(td(d.device_name));
+         tr.appendChild(el('td',null,[el('code',{text:d.registration_number||'-'})]));
+         tr.appendChild(td(d.test||'-'));
+         tr.appendChild(td(d.docname));
+         tr.appendChild(td(d.printed_by,'muted'));
+         const st=el('td'); const pill=el('span',{class:'pill '+d.status,text:d.status}); st.appendChild(pill);
+         if(d.last_error){ st.appendChild(document.createTextNode(' ')); st.appendChild(el('span',{class:'muted',title:d.last_error,text:'!'})); }
+         tr.appendChild(st);
+         tr.appendChild(td(d.received_at,'muted'));
+         const act=el('td'); const a=el('a',{href:'#',text:'pdf'});
+         a.addEventListener('click',(e)=>{e.preventDefault();dl(d.id);}); act.appendChild(a); tr.appendChild(act);
        }else{
-         tr.innerHTML='<td>'+d.id+'</td><td>'+esc(d.device_name)+'</td><td>'+esc(d.docname)+'</td><td class="muted">'+esc(d.printed_by)+'</td><td class="muted">'+d.received_at+
-           '</td><td><input size=12 id="reg'+d.id+'" value="'+esc(d.registration_number)+'"></td>'+
-           '<td><input size=12 id="test'+d.id+'" value="'+esc(d.test)+'"></td>'+
-           '<td><button class="pri" onclick="complete('+d.id+')">Send to LIMS</button></td>';
+         tr.appendChild(td(''+d.id));
+         tr.appendChild(td(d.device_name));
+         tr.appendChild(td(d.docname));
+         tr.appendChild(td(d.printed_by,'muted'));
+         tr.appendChild(td(d.received_at,'muted'));
+         const regIn=el('input',{size:'12',value:d.registration_number||''});
+         const testIn=el('input',{size:'12',value:d.test||''});
+         tr.appendChild(el('td',null,[regIn]));
+         tr.appendChild(el('td',null,[testIn]));
+         const btn=el('button',{class:'pri',text:'Send to LIMS'});
+         btn.addEventListener('click',()=>complete(d.id,regIn.value.trim(),testIn.value.trim()));
+         tr.appendChild(el('td',null,[btn]));
        }
        tb.appendChild(tr);
      }
    }else if(view==='devices'){
      const r=await fetch('/api/devices',{headers:hdr()});
-     const tb=document.querySelector('#t-devices tbody');tb.innerHTML='';
-     if(!r.ok){tb.innerHTML='<tr><td colspan=4 class="muted">Enter the super-admin password above.</td></tr>';return;}
+     const tb=document.querySelector('#t-devices tbody');tb.replaceChildren();
+     if(!r.ok){tb.appendChild(msgRow(4,'Enter the super-admin password above.'));return;}
      for(const d of await r.json()){
-       tb.innerHTML+='<tr><td>'+esc(d.device_name)+'</td><td><code>'+esc(d.password)+'</code></td><td class="muted">'+d.registered_at+'</td><td class="muted">'+d.updated_at+'</td></tr>';
+       const tr=el('tr');
+       tr.appendChild(td(d.device_name));
+       tr.appendChild(el('td',null,[el('code',{text:d.password})]));
+       tr.appendChild(td(d.registered_at,'muted'));
+       tr.appendChild(td(d.updated_at,'muted'));
+       tb.appendChild(tr);
      }
    }else{
-     const r=await fetch('/tests');const tb=document.querySelector('#t-tests tbody');tb.innerHTML='';
+     const r=await fetch('/tests');const tb=document.querySelector('#t-tests tbody');tb.replaceChildren();
      for(const t of (await r.json()).tests){
-       const tr=document.createElement('tr');
-       tr.innerHTML='<td>'+esc(t)+'</td><td><span class="del" onclick="delTest(\\''+esc(t)+'\\')">[delete]</span></td>';
+       const tr=el('tr'); tr.appendChild(td(t));
+       const del=el('span',{class:'del',text:'[delete]'});
+       del.addEventListener('click',()=>delTest(t));
+       tr.appendChild(el('td',null,[del]));
        tb.appendChild(tr);
      }
    }
  }
- async function complete(id){
-   const reg=document.getElementById('reg'+id).value.trim(), test=document.getElementById('test'+id).value.trim();
+ async function complete(id,reg,test){
    if(!reg||!test){alert('Both Reg # and Test are required.');return;}
    const r=await fetch('/api/documents/'+id+'/complete',{method:'POST',headers:hdr(),
      body:JSON.stringify({registration_number:reg,test:test})});
@@ -429,7 +469,7 @@ DASHBOARD = """<!doctype html>
  }
  async function delTest(name){
    if(!confirm('Remove "'+name+'" from the shared dropdown?'))return;
-   const r=await fetch('/tests/'+encodeURIComponent(name),{method:'DELETE',headers:hdr()});
+   const r=await fetch('/tests?name='+encodeURIComponent(name),{method:'DELETE',headers:hdr()});
    if(!r.ok){alert('Failed (admin password?)');return;} refresh();
  }
  async function dl(id){
@@ -438,6 +478,11 @@ DASHBOARD = """<!doctype html>
    const b=await r.blob();const u=URL.createObjectURL(b);
    const a=document.createElement('a');a.href=u;a.download='document.pdf';a.click();URL.revokeObjectURL(u);
  }
+ // Wire up controls (no inline handlers).
+ for(const btn of document.querySelectorAll('nav button')) btn.addEventListener('click',()=>show(btn.dataset.view));
+ document.getElementById('unlock').addEventListener('click',()=>{sessionStorage.setItem('hub_admin',document.getElementById('admin').value);refresh();});
+ document.getElementById('refresh-docs').addEventListener('click',refresh);
+ document.getElementById('addtest').addEventListener('click',addTest);
  refresh();
 </script>
 </body></html>"""

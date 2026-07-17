@@ -635,10 +635,18 @@ function Write-HubPointer {
     # ids\hub.json is the ONE user-readable place user-session dialogs
     # (prompt-id / set-id / print-register / test-manager) learn the hub URL
     # from ($Base\config.json is locked to SYSTEM+Admins).
+    $hubPtr = Join-Path $IdsDir 'hub.json'
     $ptr = @{ hub_base_url = $HubBase } | ConvertTo-Json -Compress
     [System.IO.File]::WriteAllText(
-        (Join-Path $IdsDir 'hub.json'), $ptr,
-        (New-Object System.Text.UTF8Encoding($false)))
+        $hubPtr, $ptr, (New-Object System.Text.UTF8Encoding($false)))
+    # SECURITY: hub.json is a TRUSTED pointer - test-manager.ps1 POSTs the typed
+    # super-admin password to whatever base URL it names. The ids\ folder grants
+    # Authenticated Users Modify (needed for <user>.id / .prompt files), which
+    # would otherwise let any standard user repoint hub.json at an attacker and
+    # harvest the super-admin password. Break inheritance on this one file and
+    # make it READ-ONLY to users (SYSTEM+Admins keep full control to rewrite it).
+    & icacls "$hubPtr" /inheritance:r /grant:r `
+        "SYSTEM:F" "Administrators:F" "*S-1-5-11:(R)" | Out-Null
 }
 
 # --------------------------------------------------------------------------- #
@@ -752,8 +760,17 @@ function Do-Install {
 
     Write-Step 'Ensuring qpdf (AES-256 PDF encryption)'
     $qpdf = Get-Qpdf
-    if ($qpdf) { Write-Ok "qpdf: $qpdf" }
-    else { Write-Warn2 'qpdf not installed - PDF encryption will be unavailable until it is (re-run install or set qpdf_path). Printing is unaffected.' }
+    # PDF encryption is mandatory, so a missing qpdf is a hard failure - and we
+    # check BEFORE writing config.json / creating the port, so a failed reinstall
+    # never leaves encryption enabled with no qpdf (which would fail-close every
+    # print into failed\). Mirrors the "abort before any changes" device-claim
+    # ordering. An existing working install's config is left untouched.
+    if (-not $qpdf) {
+        throw ('PDF encryption is mandatory but qpdf could not be installed. ' +
+               'Add vendor\qpdf-*.zip (see vendor\README.txt) and re-run install. ' +
+               'No configuration was changed.')
+    }
+    Write-Ok "qpdf: $qpdf"
 
     Write-Step 'Ensuring print-port monitor'
     $monitor = Ensure-Monitor
@@ -764,10 +781,6 @@ function Do-Install {
     Write-Step 'Writing configuration'
     Update-Config -Name $PrinterName -TargetUrl $Url -GsPath $gs -QpdfPath $qpdf `
         -Device $DeviceName -HubBase $hubBase -PdfPw $PdfPassword
-    if (-not $qpdf) {
-        throw ('PDF encryption is mandatory but qpdf could not be installed. ' +
-               'Add vendor\qpdf-*.zip (see vendor\README.txt) and re-run install.')
-    }
     # User-session dialogs learn the hub URL from ids\hub.json (config.json is
     # locked to SYSTEM+Admins).
     Write-HubPointer -HubBase $hubBase
